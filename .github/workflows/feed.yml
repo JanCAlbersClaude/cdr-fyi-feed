@@ -20,9 +20,6 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}feed.xml
     steps:
       - uses: actions/checkout@v7
       - run: python3 make_feed.py
@@ -39,5 +36,15 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
+
+  # Separate job: the artifact API can lag a few seconds behind the upload,
+  # and a failed deploy can then be re-run without rebuilding the feed.
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}feed.xml
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v5
