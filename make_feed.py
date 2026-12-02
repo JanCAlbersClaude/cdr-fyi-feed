@@ -7,6 +7,8 @@ needs one request, and will stop working if the site changes how it renders.
 import json
 import re
 import textwrap
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -17,10 +19,20 @@ BLOG = "https://www.cdr.fyi/blog"
 OUT = Path(__file__).parent / "docs" / "feed.xml"
 
 
-def fetch():
+def fetch(attempts=4):
+    """Fetch the listing page, retrying transient network and server errors."""
     req = urllib.request.Request(BLOG, headers={"User-Agent": "personal-rss-builder/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as res:
-        return res.read().decode("utf-8")
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as res:
+                return res.read().decode("utf-8")
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as err:
+            client_error = isinstance(err, urllib.error.HTTPError) and 400 <= err.code < 500 and err.code != 429
+            if client_error or attempt == attempts:
+                raise
+            wait = 15 * 2 ** (attempt - 1)
+            print(f"Fetch failed ({err}); retrying in {wait}s")
+            time.sleep(wait)
 
 
 def payload(page):

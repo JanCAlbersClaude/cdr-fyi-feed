@@ -9,6 +9,7 @@ on:
     paths: [make_feed.py, .github/workflows/feed.yml]
 
 permissions:
+  actions: read
   contents: write
   pages: write
   id-token: write
@@ -20,6 +21,8 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.name.outputs.artifact }}
     steps:
       - uses: actions/checkout@v7
       - run: python3 make_feed.py
@@ -30,21 +33,48 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "Update feed"
+            git pull --rebase
             git push
           fi
+      # One artifact name per attempt: "Re-run all jobs" would otherwise upload a
+      # second "github-pages" artifact to the run, and deploy-pages refuses two.
+      - id: name
+        run: echo "artifact=github-pages-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
+          name: ${{ steps.name.outputs.artifact }}
 
-  # Separate job: the artifact API can lag a few seconds behind the upload,
-  # and a failed deploy can then be re-run without rebuilding the feed.
   deploy:
     needs: update
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}feed.xml
+      url: ${{ steps.deploy.outputs.page_url || steps.retry.outputs.page_url }}feed.xml
     steps:
+      # The artifact API can lag behind the upload (run of 2026-12-01 found 0).
+      - name: Wait until the artifact is listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.update.outputs.artifact }}
+        run: |
+          for i in $(seq 1 24); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT" --jq .total_count || echo 0)
+            [ "$n" -ge 1 ] && exit 0
+            echo "Artifact $ARTIFACT not listed yet; waiting"
+            sleep 5
+          done
+          echo "::warning::Artifact $ARTIFACT still not listed after 2 minutes; trying the deploy anyway"
       - id: deploy
         uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: ${{ needs.update.outputs.artifact }}
+      - if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+      - id: retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.update.outputs.artifact }}
